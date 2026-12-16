@@ -45,6 +45,7 @@ enum Permissions {
         menu.addItem(withTitle: "Quit Wisp", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
         menu.autoenablesItems = false
         item.menu = menu
+        item.isVisible = !settings.hideMenuBarIcon
         statusItem = item
 
         log.info("launch: accessibility=\(Permissions.accessibility), screenRecording=\(Permissions.screenRecording)")
@@ -54,6 +55,12 @@ enum Permissions {
     }
 
     func applicationDidBecomeActive(_ notification: Notification) { refreshAccessibility() }
+
+    /// Opening Wisp.app while it already runs shows the settings, the way back when the menu bar icon is hidden.
+    func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
+        openSettingsWindow()
+        return false
+    }
 
     func applicationWillTerminate(_ notification: Notification) {
         session?.cancel()
@@ -129,6 +136,7 @@ enum Permissions {
             settingsWindow = SettingsWindow(settings: settings, applyShortcut: { [weak self] shortcut in
                 self?.applyShortcut(shortcut) ?? false
             }) { [weak self] in self?.settingsWindow = nil }
+            settingsWindow?.onHideIconChange = { [weak self] hidden in self?.statusItem?.isVisible = !hidden }
         }
         settingsWindow?.show()
     }

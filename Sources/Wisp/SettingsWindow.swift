@@ -14,6 +14,8 @@ import ServiceManagement
     private let scope = NSPopUpButton()
     private let login = NSButton(checkboxWithTitle: "", target: nil, action: nil)
     private let glass = NSButton(checkboxWithTitle: "", target: nil, action: nil)
+    private let hideIcon = NSButton(checkboxWithTitle: "Open Wisp.app again to show settings", target: nil, action: nil)
+    var onHideIconChange: ((Bool) -> Void)?
     private let displayModes: [Mode] = [.preview, .icons, .list, .macOS]
 
     init(settings: Settings, applyShortcut: @escaping (Shortcut) -> Bool, onClose: @escaping () -> Void) {
@@ -46,7 +48,9 @@ import ServiceManagement
         glass.state = settings.liquidGlass ? .on : .off
         // Real Liquid Glass needs macOS 26; older systems get a plain see-through panel instead.
         if !Backdrop.glassAvailable { glass.title = "Simplified before macOS 26" }
-        for c in [shortcut, mode, glass, scope, login] as [NSControl] {
+        hideIcon.state = settings.hideMenuBarIcon ? .on : .off
+        hideIcon.setAccessibilityLabel("Hide menu bar icon")
+        for c in [shortcut, mode, glass, scope, login, hideIcon] as [NSControl] {
             c.target = self
             c.action = #selector(changed(_:))
         }
@@ -68,6 +72,7 @@ import ServiceManagement
             [label("Windows from"), scope],
             [label("Launch at login"), login],
             [NSGridCell.emptyContentView, loginApproval],
+            [label("Hide menu bar icon"), hideIcon],
         ]
 
         let grid = NSGridView(views: rows)
@@ -129,6 +134,9 @@ import ServiceManagement
         case glass: settings.liquidGlass = glass.state == .on
         case scope: settings.scope = scope.indexOfSelectedItem == 0 ? .currentSpace : .allSpaces
         case login: setLaunchAtLogin(login.state == .on)
+        case hideIcon:
+            settings.hideMenuBarIcon = hideIcon.state == .on
+            onHideIconChange?(settings.hideMenuBarIcon)
         default: break
         }
     }

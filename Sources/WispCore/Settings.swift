@@ -32,6 +32,12 @@ public struct Settings {
         nonmutating set { defaults.set(newValue, forKey: "liquidGlass") }
     }
 
+    /// Hides the menu bar icon. Opening Wisp.app again while it runs shows the settings.
+    public var hideMenuBarIcon: Bool {
+        get { defaults.bool(forKey: "hideMenuBarIcon") }
+        nonmutating set { defaults.set(newValue, forKey: "hideMenuBarIcon") }
+    }
+
     private func read<T: RawRepresentable<String>>(_ key: String, _ fallback: T) -> T {
         defaults.string(forKey: key).flatMap(T.init(rawValue:)) ?? fallback
     }
