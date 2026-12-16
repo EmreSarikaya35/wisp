@@ -35,15 +35,16 @@ private enum MacStyle {
     /// Light that falls on the glass from above, and the soft glow just inside its edge.
     var sheen: CGFloat = 0
     var glow: CGFloat = 0
+    /// Darkens the glass's own lit rim along the top and bottom, which is brighter than the system switcher's.
+    var edgeDim: CGFloat = 0
 
     /// The plain dark panel of the macOS style without glass.
     static let dark = PanelLook(plateFill: NSColor(white: 1, alpha: 0.2), plateEdge: NSColor(white: 1, alpha: 0.13),
                                 rim: 0.14)
-    static let glassDark = PanelLook(plateFill: NSColor(white: 1, alpha: 0.255), plateAdditive: true,
-                                     rimLight: 0.24, rimShade: 0.3)
+    /// The system glass draws its own lit rim, so no extra rim is added on top.
+    static let glassDark = PanelLook(plateFill: NSColor(white: 1, alpha: 0.255), plateAdditive: true, edgeDim: 0.55)
     static let glassLight = PanelLook(plateFill: NSColor(white: 1, alpha: 0.3), plateAdditive: true,
-                                      caption: NSColor(white: 0, alpha: 0.85),
-                                      rimLight: 0.4, rimShade: 0.12)
+                                      caption: NSColor(white: 0, alpha: 0.85))
     /// Before macOS 26.
     static let paneDark = PanelLook(plateFill: NSColor(white: 1, alpha: 0.3), plateEdge: NSColor(white: 1, alpha: 0.2),
                                     fallbackFill: NSColor(white: 0, alpha: 0.16), rim: 0.2)
@@ -65,6 +66,7 @@ private final class GlassChrome: NSView {
     private let dim = CALayer(), saturate = CALayer(), light = CALayer(), shade = CALayer()
     private let lightMask = CAGradientLayer(), shadeMask = CAGradientLayer()
     private let sheen = CAGradientLayer(), glow = CALayer()
+    private let edgeDim = CALayer(), edgeDimMask = CAGradientLayer()
 
     init() {
         super.init(frame: .zero)
@@ -86,7 +88,9 @@ private final class GlassChrome: NSView {
         shadeMask.locations = [0.1, 0.33, 0.67, 0.9]
         light.mask = lightMask
         shade.mask = shadeMask
-        for sub in [dim, saturate, sheen, glow, light, shade] {
+        edgeDimMask.colors = [solid, none, none, solid]
+        edgeDim.mask = edgeDimMask
+        for sub in [dim, saturate, sheen, glow, light, shade, edgeDim] {
             sub.cornerCurve = .continuous
             layer?.addSublayer(sub)
         }
@@ -97,12 +101,17 @@ private final class GlassChrome: NSView {
     func update(radius: CGFloat, look: PanelLook) {
         CATransaction.begin()
         CATransaction.setDisableActions(true)
-        for sub in [dim, saturate, sheen, glow, light, shade] {
+        for sub in [dim, saturate, sheen, glow, light, shade, edgeDim] {
             sub.frame = bounds
             sub.cornerRadius = radius
         }
         lightMask.frame = bounds
         shadeMask.frame = bounds
+        edgeDimMask.frame = bounds
+        // The glass's bright band reaches about 16 pt into the panel from the top and bottom edges.
+        let band = NSNumber(value: Double(min(0.45, 16 / max(1, bounds.height))))
+        edgeDimMask.locations = [0, band, NSNumber(value: 1 - band.doubleValue), 1]
+        edgeDim.backgroundColor = NSColor(white: 0, alpha: look.edgeDim).cgColor
         dim.backgroundColor = NSColor(white: 0, alpha: look.glassDim).cgColor
         saturate.backgroundColor = NSColor(srgbRed: 1, green: 0, blue: 0, alpha: look.glassSaturation).cgColor
         light.borderColor = NSColor(white: 1, alpha: look.rimLight).cgColor
@@ -386,6 +395,9 @@ private final class ItemView: NSView {
             // NSGlassEffectView.Style.clear (1): see-through glass colored by what is behind it, as in the
             // system switcher. The default, .regular (0), is the frosted kind.
             set(view, "style", 1)
+            // The private variant 11 is the unfrosted, lensing glass of the system switcher. Setting `style`
+            // resets it, so it must come after.
+            set(view, "_variant", 11)
             set(view, "contentView", NSView())
             return view
         }
