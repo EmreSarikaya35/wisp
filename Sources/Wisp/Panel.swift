@@ -22,27 +22,17 @@ private enum MacStyle {
     /// The system adds the plate's light to the glass instead of covering it, so it keeps the color behind.
     var plateAdditive = false
     var caption: NSColor = .white
+    var glassDim: CGFloat = 0
     /// Only before macOS 26, where a plain see-through fill stands in for glass.
     var fallbackFill: NSColor = .clear
-    /// Opacity of the plain 1 pt edge. Real glass gets the lit rim below instead.
+    /// Opacity of the plain 1 pt edge. Native glass draws its own rim.
     var rim: CGFloat = 0
-    /// Real glass: slight darkening, how far colors are pushed toward full saturation, and the rim that is
-    /// lit along the top and bottom edges and shaded along the sides.
-    var glassDim: CGFloat = 0
-    var glassSaturation: CGFloat = 0
-    var rimLight: CGFloat = 0
-    var rimShade: CGFloat = 0
-    /// Light that falls on the glass from above, and the soft glow just inside its edge.
-    var sheen: CGFloat = 0
-    var glow: CGFloat = 0
-    /// Darkens the glass's own lit rim along the top and bottom, which is brighter than the system switcher's.
-    var edgeDim: CGFloat = 0
-
     /// The plain dark panel of the macOS style without glass.
     static let dark = PanelLook(plateFill: NSColor(white: 1, alpha: 0.2), plateEdge: NSColor(white: 1, alpha: 0.13),
                                 rim: 0.14)
     /// The system glass draws its own lit rim, so no extra rim is added on top.
-    static let glassDark = PanelLook(plateFill: NSColor(white: 1, alpha: 0.255), plateAdditive: true, edgeDim: 0.55)
+    static let glassDark = PanelLook(plateFill: NSColor(white: 1, alpha: 0.255), plateAdditive: true,
+                                     glassDim: 0.15)
     static let glassLight = PanelLook(plateFill: NSColor(white: 1, alpha: 0.3), plateAdditive: true,
                                       caption: NSColor(white: 0, alpha: 0.85))
     /// Before macOS 26.
@@ -57,72 +47,6 @@ private enum MacStyle {
         let dark = NSApp.effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
         if Backdrop.glassAvailable { return dark ? .glassDark : .glassLight }
         return dark ? .paneDark : .paneLight
-    }
-}
-
-/// What the system switcher adds on top of clear glass: richer color and a lit rim. Drawn with Core Animation
-/// blend modes, so the layers work on whatever shows through the glass.
-private final class GlassChrome: NSView {
-    private let dim = CALayer(), saturate = CALayer(), light = CALayer(), shade = CALayer()
-    private let lightMask = CAGradientLayer(), shadeMask = CAGradientLayer()
-    private let sheen = CAGradientLayer(), glow = CALayer()
-    private let edgeDim = CALayer(), edgeDimMask = CAGradientLayer()
-
-    init() {
-        super.init(frame: .zero)
-        wantsLayer = true
-        // Keeps hue and brightness of what is behind and raises its saturation.
-        saturate.compositingFilter = "saturationBlendMode"
-        light.compositingFilter = "plusL"
-        light.borderWidth = 1
-        shade.borderWidth = 0.5
-        sheen.compositingFilter = "plusL"
-        sheen.locations = [0, 0.5, 1]
-        sheen.masksToBounds = true
-        glow.compositingFilter = "plusL"
-        glow.borderWidth = 3
-        let solid = NSColor.black.cgColor, none = NSColor.clear.cgColor
-        lightMask.colors = [solid, none, none, solid]
-        lightMask.locations = [0, 0.3, 0.7, 1]
-        shadeMask.colors = [none, solid, solid, none]
-        shadeMask.locations = [0.1, 0.33, 0.67, 0.9]
-        light.mask = lightMask
-        shade.mask = shadeMask
-        edgeDimMask.colors = [solid, none, none, solid]
-        edgeDim.mask = edgeDimMask
-        for sub in [dim, saturate, sheen, glow, light, shade, edgeDim] {
-            sub.cornerCurve = .continuous
-            layer?.addSublayer(sub)
-        }
-    }
-
-    required init?(coder: NSCoder) { fatalError() }
-
-    func update(radius: CGFloat, look: PanelLook) {
-        CATransaction.begin()
-        CATransaction.setDisableActions(true)
-        for sub in [dim, saturate, sheen, glow, light, shade, edgeDim] {
-            sub.frame = bounds
-            sub.cornerRadius = radius
-        }
-        lightMask.frame = bounds
-        shadeMask.frame = bounds
-        edgeDimMask.frame = bounds
-        // The glass's bright band reaches about 16 pt into the panel from the top and bottom edges.
-        let band = NSNumber(value: Double(min(0.45, 16 / max(1, bounds.height))))
-        edgeDimMask.locations = [0, band, NSNumber(value: 1 - band.doubleValue), 1]
-        edgeDim.backgroundColor = NSColor(white: 0, alpha: look.edgeDim).cgColor
-        dim.backgroundColor = NSColor(white: 0, alpha: look.glassDim).cgColor
-        saturate.backgroundColor = NSColor(srgbRed: 1, green: 0, blue: 0, alpha: look.glassSaturation).cgColor
-        light.borderColor = NSColor(white: 1, alpha: look.rimLight).cgColor
-        shade.borderColor = NSColor(white: 0, alpha: look.rimShade).cgColor
-        sheen.colors = [NSColor(white: 1, alpha: look.sheen).cgColor, NSColor(white: 1, alpha: 0).cgColor,
-                        NSColor(white: 1, alpha: look.sheen / 3).cgColor]
-        // Gradient layers run from y = 0, which is the bottom edge in AppKit.
-        sheen.startPoint = CGPoint(x: 0.5, y: 1)
-        sheen.endPoint = CGPoint(x: 0.5, y: 0)
-        glow.borderColor = NSColor(white: 1, alpha: look.glow).cgColor
-        CATransaction.commit()
     }
 }
 
@@ -303,6 +227,11 @@ private final class ItemView: NSView {
         panel.hasShadow = !glass
         panel.invalidateShadow()
         panel.orderFrontRegardless()
+        // AppKit creates the glass layers as the panel is first displayed.
+        if glass && Backdrop.glassAvailable {
+            panel.displayIfNeeded()
+            content.updateGlassHighlights()
+        }
     }
 
     @discardableResult
@@ -392,11 +321,9 @@ private final class ItemView: NSView {
     static func make(glass: Bool) -> NSView {
         if glass, let glassClass {
             let view = glassClass.init(frame: .zero)
-            // NSGlassEffectView.Style.clear (1): see-through glass colored by what is behind it, as in the
-            // system switcher. The default, .regular (0), is the frosted kind.
+            // Use the unfrosted lens. Dock glass blurs the whole panel even with the
+            // appSwitcher subvariant. Keep public clear glass if the private setter is absent.
             set(view, "style", 1)
-            // The private variant 11 is the unfrosted, lensing glass of the system switcher. Setting `style`
-            // resets it, so it must come after.
             set(view, "_variant", 11)
             set(view, "contentView", NSView())
             return view
@@ -427,6 +354,24 @@ private final class ItemView: NSView {
         }
     }
 
+    // The unfrosted lens draws its rim and glow in separate color-matrix layers.
+    // Leave the backdrop filter (including refraction) and the content untouched.
+    // If AppKit changes the layer structure, keep its native appearance.
+    static func softenHighlights(in layer: CALayer) {
+        guard let children = layer.sublayers else { return }
+        func hasFilter(_ layer: CALayer, _ name: String) -> Bool {
+            layer.filters?.contains { ($0 as? NSObject)?.description == name } == true
+        }
+        if children.contains(where: { hasFilter($0, "glassBackground") }) {
+            for child in children where String(describing: type(of: child)) == "CASDFLayer" {
+                guard hasFilter(child, "vibrantColorMatrix") else { continue }
+                child.opacity = 0.22
+            }
+            return
+        }
+        for child in children { softenHighlights(in: child) }
+    }
+
     /// Key-value coding, but only when the setter exists, so an API change can't crash the app.
     private static func set(_ view: NSView, _ key: String, _ value: Any) {
         let setter = "set\(key.prefix(1).uppercased())\(key.dropFirst()):"
@@ -440,7 +385,7 @@ private final class PanelContentView: NSView {
     private var tracking: NSTrackingArea?
     private var backdrop: NSView?
     private var backdropIsGlass = false
-    private var chrome: GlassChrome?
+    private var shade: NSView?
 
     override init(frame: NSRect) {
         super.init(frame: frame)
@@ -461,21 +406,38 @@ private final class PanelContentView: NSView {
         backdrop?.frame = bounds
         if let backdrop { Backdrop.style(backdrop, glass: glass, radius: cornerRadius, fill: look.fallbackFill) }
 
-        let realGlass = glass && Backdrop.glassAvailable
-        if realGlass {
-            let chrome = self.chrome ?? GlassChrome()
-            if chrome.superview == nil { addSubview(chrome, positioned: .above, relativeTo: backdrop) }
-            self.chrome = chrome
-            chrome.frame = bounds
-            chrome.update(radius: cornerRadius, look: look)
+        // Shade only the glass, below the selection, icons and text.
+        if look.glassDim > 0, let backdrop {
+            let shade = self.shade ?? NSView()
+            if shade.superview == nil {
+                shade.wantsLayer = true
+                shade.layer?.cornerCurve = .continuous
+                addSubview(shade, positioned: .above, relativeTo: backdrop)
+                self.shade = shade
+            }
+            shade.frame = bounds
+            shade.layer?.cornerRadius = cornerRadius
+            shade.layer?.backgroundColor = NSColor(white: 0, alpha: look.glassDim).cgColor
         } else {
-            chrome?.removeFromSuperview()
-            chrome = nil
+            shade?.removeFromSuperview()
+            shade = nil
         }
+
+        let realGlass = glass && Backdrop.glassAvailable
         let rim = plainRim && !realGlass ? look.rim : 0
         layer?.cornerRadius = cornerRadius
         layer?.borderWidth = rim > 0 ? 1 : 0
         layer?.borderColor = rim > 0 ? NSColor(white: 1, alpha: rim).cgColor : nil
+    }
+
+    func updateGlassHighlights() {
+        guard backdropIsGlass, Backdrop.glassAvailable, let backdrop else { return }
+        backdrop.layoutSubtreeIfNeeded()
+        guard let layer = backdrop.layer else { return }
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        Backdrop.softenHighlights(in: layer)
+        CATransaction.commit()
     }
 
     required init?(coder: NSCoder) { fatalError() }
